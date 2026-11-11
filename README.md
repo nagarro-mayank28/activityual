@@ -36,7 +36,7 @@ Every service is independently buildable and deployable: its own `package.json`,
 ## Progress
 
 - [x] Auth Service
-- [ ] Activity Service
+- [x] Activity Service
 - [ ] Tracking Service + EventBridge publishing
 - [ ] Lambda event processor + DynamoDB
 - [ ] Analytics & Recommendation Services
@@ -46,9 +46,14 @@ Every service is independently buildable and deployable: its own `package.json`,
 
 ## Running locally
 
+Requires Node 22 and PostgreSQL (local install, or `docker compose up -d postgres`).
+
 ```bash
-docker compose up -d postgres
+# Auth Service (port 3001) - generates the JWT key pair
 cd services/auth-service && npm install && npm run keys:generate && npm run db:migrate && npm run dev
+
+# Activity Service (port 3002) - copies the PUBLIC key from auth-service
+cd services/activity-service && npm install && npm run env:setup && npm run db:migrate && npm run dev
 ```
 
 Each service's README has its own details.

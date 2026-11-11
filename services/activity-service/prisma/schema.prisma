@@ -1,0 +1,50 @@
+// Activity Service owns ONLY the activities table, inside its own Postgres schema ("activity").
+// Selected via DATABASE_URL ...?schema=activity
+//
+// user_id is NOT a foreign key to auth.users: that table belongs to another service.
+// The user id comes from the verified JWT, which is the contract between the services.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ActivityCategory {
+  HEALTH
+  FITNESS
+  LEARNING
+  PRODUCTIVITY
+  MINDFULNESS
+  SLEEP
+  OTHER
+}
+
+enum ActivityFrequency {
+  DAILY  // every day
+  WEEKLY // once a week, on the single day in days_of_week
+  CUSTOM // on the specific days in days_of_week
+}
+
+model Activity {
+  id            String            @id @default(uuid()) @db.Uuid
+  userId        String            @map("user_id") @db.Uuid
+  name          String            @db.VarChar(80)
+  category      ActivityCategory
+  frequency     ActivityFrequency
+  // 0 = Sunday ... 6 = Saturday. Empty for DAILY.
+  daysOfWeek    Int[]             @default([]) @map("days_of_week")
+  // "HH:mm" in the user's own time zone, e.g. "07:30"
+  preferredTime String?           @map("preferred_time") @db.VarChar(5)
+  notes         String?           @db.VarChar(500)
+  // Soft delete: archived habits keep their history for analytics
+  archivedAt    DateTime?         @map("archived_at") @db.Timestamptz(3)
+  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([userId, archivedAt])
+  @@map("activities")
+}

@@ -32,5 +32,18 @@ services:
       postgres:
         condition: service_healthy
 
+  activity-service:
+    build: ./services/activity-service
+    container_name: activityual-activity
+    env_file: ./services/activity-service/.env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://activityual:activityual@postgres:5432/activityual?schema=activity
+    ports:
+      - "3002:3002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   pgdata:

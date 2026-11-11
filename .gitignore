@@ -1,0 +1,16 @@
+node_modules/
+dist/
+build/
+.svelte-kit/
+coverage/
+*.log
+
+# Secrets - never commit
+.env
+.env.*
+!.env.example
+*.pem
+
+.DS_Store
+.vscode/
+.idea/

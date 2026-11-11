@@ -1,0 +1,36 @@
+# Local development environment.
+#   docker compose up -d postgres         -> only the database (run services with `npm run dev`)
+#   docker compose up --build             -> everything in containers
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: activityual-postgres
+    environment:
+      POSTGRES_USER: activityual
+      POSTGRES_PASSWORD: activityual
+      POSTGRES_DB: activityual
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U activityual -d activityual"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  auth-service:
+    build: ./services/auth-service
+    container_name: activityual-auth
+    env_file: ./services/auth-service/.env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://activityual:activityual@postgres:5432/activityual?schema=auth
+    ports:
+      - "3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:

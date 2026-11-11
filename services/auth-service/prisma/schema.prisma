@@ -1,0 +1,24 @@
+// Auth Service owns ONLY the users table, inside its own Postgres schema ("auth").
+// The schema is selected via DATABASE_URL, e.g. ...?schema=auth
+// No other service reads this table directly (database-per-service pattern).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique @db.VarChar(254)
+  passwordHash String   @map("password_hash")
+  name         String   @db.VarChar(100)
+  timezone     String   @default("Asia/Kolkata") @db.VarChar(64)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("users")
+}

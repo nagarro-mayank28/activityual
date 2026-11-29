@@ -2,11 +2,16 @@
 
 Region **`ap-south-1` (Mumbai)** · account `723259098780`. Every resource was created by hand in the AWS Console, as the brief requires (no Terraform / CDK / CloudFormation). Screenshots of each step are in [`docs/screenshots/`](screenshots/).
 
+> **Deployment status.** Everything below is deployed except **CloudFront** (section 8). The frontend is served from the S3 static website endpoint and calls the ALB directly over HTTP, with CORS allowing only the S3 website origin. The CloudFront/HTTPS setup is designed and documented but **not deployed** because of time; see [trade-offs](trade-offs.md).
+>
+> - App: http://activityual-frontend-723259098780.s3-website.ap-south-1.amazonaws.com
+> - API (ALB): http://activityual-alb-2071471883.ap-south-1.elb.amazonaws.com
+
 ![Network architecture](network.png)
 
 | Layer | AWS service | Name |
 |---|---|---|
-| Edge / TLS | CloudFront | `activityual` distribution (HTTPS, routes site vs API) |
+| Edge / TLS | CloudFront | *designed, not deployed*: `activityual` distribution (HTTPS, routes site vs API) |
 | Frontend | S3 static website | `activityual-frontend-723259098780` |
 | Network | VPC, subnets, IGW, NAT, route tables, SGs, NACLs | `activityual` |
 | Load balancing | Application Load Balancer | `activityual-alb` |
@@ -163,7 +168,7 @@ Cluster `activityual` → Services → **Create** (one per task definition): lau
 
 Check: every target group shows the task as **healthy**; `http://<alb-dns>/auth/.well-known/jwks.json` returns the public key.
 
-## 8. Frontend — S3 + CloudFront (HTTPS)
+## 8. Frontend — S3 (deployed) + CloudFront/HTTPS (designed, not deployed)
 
 ### S3
 
@@ -177,13 +182,15 @@ Check: every target group shows the task as **healthy**; `http://<alb-dns>/auth/
        "Resource": "arn:aws:s3:::activityual-frontend-723259098780/*" }]
    }
    ```
-4. Build and upload:
+4. Build and upload. `frontend/.env.aws` sets `VITE_API_BASE_URL` to the ALB, and every ECS task definition sets `CORS_ORIGINS` to the S3 website origin:
    ```bash
    cd frontend && npm run build:aws
    aws s3 sync build/ s3://activityual-frontend-723259098780 --delete
    ```
 
-### CloudFront (one HTTPS origin for site + API — no CORS needed)
+### CloudFront (one HTTPS origin for site + API — no CORS needed) — *designed, not deployed*
+
+To switch over: create the distribution below, set `VITE_API_BASE_URL=/` in `frontend/.env.aws`, rebuild and sync, and set `CORS_ORIGINS` to the CloudFront URL (or drop it, since calls become same-origin).
 
 CloudFront → **Create distribution**:
 
@@ -220,7 +227,7 @@ Frontend page routes (`/`, `/habits`, `/analytics`, `/suggestions`, `/login`, `/
 
 ## 10. Verification (end to end)
 
-1. Open `https://<distribution>.cloudfront.net` → sign up → create a habit.
+1. Open the S3 website URL (`http://activityual-frontend-723259098780.s3-website.ap-south-1.amazonaws.com`) → sign up → create a habit.
 2. Mark it **Done** → tracking log: `entry created`, `events published`.
 3. Lambda log: `event processed` with `currentStreak`, `consistencyRate`.
 4. DynamoDB → Explore items: `ANALYTICS#…`, `RECOMMENDATION#…`.

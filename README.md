@@ -23,11 +23,11 @@ Activityual helps people build habits: create activities with a schedule, mark t
 
 | Layer | Technology |
 |---|---|
-| Frontend | SvelteKit (Svelte 5 runes + Svelte stores) · Lit web components · Chart.js — static build on **S3**, served over HTTPS by **CloudFront** |
+| Frontend | SvelteKit (Svelte 5 runes + Svelte stores) · Lit web components · Chart.js — static build on **S3** (static website hosting); CloudFront/HTTPS designed, not deployed (see `docs/aws-setup.md`) |
 | Backend | 5 microservices — Node 22 · TypeScript · Fastify 5 · Zod — Docker images in **ECR**, running on **ECS Fargate** behind an **Application Load Balancer** |
 | Data | **RDS PostgreSQL** (one schema per service, Prisma) · **DynamoDB** single table for analytics & recommendations |
 | Events | Tracking Service → transactional outbox → **EventBridge** → **Lambda** → DynamoDB · **SQS** dead-letter queue |
-| Security | VPC with public / app / data subnets, chained security groups, NACLs, RS256 JWT, per-task IAM roles, **Secrets Manager**, TLS (CloudFront, RDS) |
+| Security | VPC with public / app / data subnets, chained security groups, NACLs, RS256 JWT, per-task IAM roles, **Secrets Manager**, TLS to RDS (CloudFront/HTTPS for the site designed, not deployed) |
 | Observability | **CloudWatch** JSON logs, Embedded-Metric-Format metrics, alarms, dashboard |
 
 ### Microservices
@@ -48,7 +48,7 @@ Services never read each other's data. Each has its own `package.json`, lockfile
 ![Sequence](docs/sequence.png)
 
 1. **Authentication.** The Auth Service signs JWTs with its private key. All other services verify tokens **locally** with the public key — no call to Auth per request — and take `userId` and time zone only from the token.
-2. **Synchronous.** The frontend calls each service through CloudFront → ALB (path routing: `/auth`, `/activities`, `/tracking`, `/analytics`, `/recommendations`). The Tracking Service calls the Activity Service with the **user's own token** to confirm ownership and read the habit's schedule.
+2. **Synchronous.** The frontend calls each service through the ALB (path routing: `/auth`, `/activities`, `/tracking`, `/analytics`, `/recommendations`). The Tracking Service calls the Activity Service with the **user's own token** to confirm ownership and read the habit's schedule.
 3. **Asynchronous.** When an entry changes, the Tracking Service writes the entry **and** an event to its outbox in one transaction; a background publisher sends `ActivityCompleted` / `ActivityMissed` / `ActivityEntryCleared` to EventBridge (at-least-once, retries with backoff). Contract: [`docs/event-contracts.md`](docs/event-contracts.md).
 4. **Analytics pipeline.** An EventBridge rule invokes the Lambda, which de-duplicates by `eventId`, ignores out-of-order older events, recomputes the habit's streak / consistency / best time from its day history, and writes `ANALYTICS#<id>` and `RECOMMENDATION#<id>` items.
 5. **Recommendation Microservice.** Reads `RECOMMENDATION#*` items for the user (one DynamoDB query) and returns them sorted by priority. A `BEST_TIME` suggestion carries `suggestedTime`; **accepting** it in the UI calls `PATCH /activities/{id}` on the Activity Service, and the next event confirms the change (the suggestion disappears).

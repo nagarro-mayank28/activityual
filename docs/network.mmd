@@ -1,0 +1,52 @@
+flowchart TB
+  internet(["Internet / users"])
+  cf["CloudFront distribution<br/>HTTPS (TLS) · *.cloudfront.net<br/>/ → S3 · /auth /activities /tracking /analytics /recommendations → ALB"]
+  s3[("S3 static website<br/>frontend build")]
+
+  internet -->|HTTPS 443| cf
+  cf -->|HTTP| s3
+
+  subgraph VPC["VPC activityual · 10.0.0.0/16 · ap-south-1"]
+    igw["Internet Gateway"]
+
+    subgraph AZA["Availability Zone ap-south-1a"]
+      subgraph PUBA["Public subnet 10.0.0.0/20<br/>route 0.0.0.0/0 → IGW"]
+        albA["ALB node"]
+        nat["NAT Gateway"]
+      end
+      subgraph APPA["Private app subnet 10.0.128.0/20<br/>route 0.0.0.0/0 → NAT"]
+        ecsA["ECS Fargate tasks<br/>auth · activity · tracking<br/>analytics · recommendation"]
+      end
+      subgraph DATAA["Private data subnet 10.0.160.0/20<br/>no internet route"]
+        rds[("RDS PostgreSQL<br/>primary")]
+      end
+    end
+
+    subgraph AZB["Availability Zone ap-south-1b"]
+      subgraph PUBB["Public subnet 10.0.16.0/20"]
+        albB["ALB node"]
+      end
+      subgraph APPB["Private app subnet 10.0.144.0/20"]
+        ecsB["ECS Fargate tasks<br/>(scale-out / failover)"]
+      end
+      subgraph DATAB["Private data subnet 10.0.176.0/20"]
+        rdsB[("RDS subnet<br/>(Multi-AZ standby)")]
+      end
+    end
+
+    s3ep["S3 Gateway endpoint"]
+  end
+
+  aws["AWS public endpoints<br/>EventBridge · DynamoDB · ECR · Secrets Manager · CloudWatch"]
+  lambda["Lambda<br/>activity-event-processor"]
+
+  cf -->|"HTTP 80 · sg: alb-sg"| igw
+  igw --> albA & albB
+  albA & albB -->|"TCP 3001-3005 · sg: app-sg (from alb-sg only)"| ecsA & ecsB
+  ecsA & ecsB -->|"TCP 5432 · sg: db-sg (from app-sg only) · TLS"| rds
+  rds -.-> rdsB
+  ecsA & ecsB -->|"outbound HTTPS"| nat
+  nat --> igw
+  igw -->|HTTPS| aws
+  ecsA -.->|image layers| s3ep
+  aws -->|rule → invoke| lambda

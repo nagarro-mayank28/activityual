@@ -1,0 +1,609 @@
+openapi: 3.0.3
+info:
+  title: Activityual API
+  version: 1.0.0
+  description: |
+    REST API of the five Activityual microservices.
+
+    **Servers.** On AWS all services sit behind one Application Load Balancer (via CloudFront, HTTPS)
+    and are routed by path prefix. Locally (Docker Compose) each service has its own port:
+    auth `3001`, activity `3002`, tracking `3003`, analytics `3004`, recommendation `3005`.
+
+    **Auth.** `POST /auth/signup` or `/auth/login` returns an RS256 JWT. Send it as
+    `Authorization: Bearer <token>` to every other endpoint. Claims: `sub` (user id), `email`, `name`, `tz` (IANA time zone).
+
+    **Errors.** Always `{ "error": { "code": "SCREAMING_SNAKE", "message": "...", "details": [ { "field", "message" } ] } }`.
+
+    **Async analytics.** Tracking changes are published as events (see `docs/event-contracts.md`);
+    analytics and recommendations update ~1–2 s later.
+servers:
+  - url: https://{cloudfront}
+    description: AWS (CloudFront → ALB path routing)
+    variables:
+      cloudfront:
+        default: dxxxxxxxxxxxx.cloudfront.net
+  - url: http://localhost:3001
+    description: Local auth-service
+  - url: http://localhost:3002
+    description: Local activity-service
+  - url: http://localhost:3003
+    description: Local tracking-service
+  - url: http://localhost:3004
+    description: Local analytics-service
+  - url: http://localhost:3005
+    description: Local recommendation-service
+tags:
+  - name: Auth
+    description: auth-service · sign-up, login, JWT
+  - name: Activities
+    description: activity-service · habits
+  - name: Tracking
+    description: tracking-service · daily done / missed entries
+  - name: Analytics
+    description: analytics-service · streaks and consistency
+  - name: Recommendations
+    description: recommendation-service · personalised suggestions
+  - name: Health
+    description: every service exposes these
+
+security:
+  - bearerAuth: []
+
+paths:
+  /auth/signup:
+    post:
+      tags: [Auth]
+      summary: Create an account
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SignupRequest' }
+            example: { email: mayank@example.com, password: secret123, name: Mayank, timezone: Asia/Kolkata }
+      responses:
+        '201':
+          description: Account created, logged in
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '409':
+          description: EMAIL_ALREADY_REGISTERED
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '429': { description: Too many attempts (10/min per IP) }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+            example: { email: mayank@example.com, password: secret123 }
+      responses:
+        '200':
+          description: Logged in
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401':
+          description: INVALID_CREDENTIALS (same response for unknown email and wrong password)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '429': { description: Too many attempts (10/min per IP) }
+
+  /auth/validate:
+    get:
+      tags: [Auth]
+      summary: Validate a token server-side
+      description: Other services verify tokens locally with the public key; this endpoint is for tools and clients.
+      responses:
+        '200':
+          description: Token is valid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid: { type: boolean, example: true }
+                  claims:
+                    type: object
+                    properties:
+                      userId: { type: string, format: uuid }
+                      email: { type: string }
+                      name: { type: string }
+                      timezone: { type: string, nullable: true, example: Asia/Kolkata }
+                      expiresAt: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Current user's profile
+      responses:
+        '200':
+          description: Profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/.well-known/jwks.json:
+    get:
+      tags: [Auth]
+      summary: Public signing key (JWKS)
+      security: []
+      responses:
+        '200':
+          description: JSON Web Key Set
+          content:
+            application/json:
+              example: { keys: [ { kty: RSA, n: '…', e: AQAB, kid: activityual-key-1, alg: RS256, use: sig } ] }
+
+  /activities:
+    get:
+      tags: [Activities]
+      summary: List the caller's habits
+      parameters:
+        - { name: category, in: query, schema: { $ref: '#/components/schemas/Category' } }
+        - { name: includeArchived, in: query, schema: { type: string, enum: ['true', 'false'], default: 'false' } }
+      responses:
+        '200':
+          description: Habits, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  activities: { type: array, items: { $ref: '#/components/schemas/Activity' } }
+                  count: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Activities]
+      summary: Create a habit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateActivityRequest' }
+            example: { name: Workout, category: FITNESS, frequency: CUSTOM, daysOfWeek: [1, 3, 5], preferredTime: '07:30', notes: Push / pull / legs }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  activity: { $ref: '#/components/schemas/Activity' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: DUPLICATE_ACTIVITY (same active name, case-insensitive)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+
+  /activities/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Activities]
+      summary: One habit (archived ones too)
+      responses:
+        '200':
+          description: The habit
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  activity: { $ref: '#/components/schemas/Activity' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Activities]
+      summary: Update a habit (partial)
+      description: |
+        Used by the frontend to **accept a timing recommendation** (`{ "preferredTime": "<suggestedTime>" }`).
+        The schedule is re-validated against the merged record.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateActivityRequest' }
+            example: { preferredTime: '19:10' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  activity: { $ref: '#/components/schemas/Activity' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: ACTIVITY_ARCHIVED or DUPLICATE_ACTIVITY
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    delete:
+      tags: [Activities]
+      summary: Archive a habit (soft delete)
+      responses:
+        '204': { description: Archived (idempotent) }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /tracking/entries:
+    put:
+      tags: [Tracking]
+      summary: Set the status of a habit for a day (idempotent)
+      description: |
+        One entry per habit per local day. Same request twice → `changed: false`, no event.
+        A new status or completion time publishes `ActivityCompleted` / `ActivityMissed`.
+        Rules: no future dates, at most 30 days back, not for archived habits.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpsertEntryRequest' }
+            examples:
+              today: { value: { activityId: f28c3df0-4f3a-4afa-884d-5faaa88a0010, date: '2026-11-29', status: DONE } }
+              backfillWithTime: { value: { activityId: f28c3df0-4f3a-4afa-884d-5faaa88a0010, date: '2026-11-27', status: DONE, completedTime: '19:00' } }
+              missed: { value: { activityId: f28c3df0-4f3a-4afa-884d-5faaa88a0010, date: '2026-11-28', status: MISSED } }
+      responses:
+        '200':
+          description: Updated or unchanged
+          content: { application/json: { schema: { $ref: '#/components/schemas/EntryResponse' } } }
+        '201':
+          description: Created
+          content: { application/json: { schema: { $ref: '#/components/schemas/EntryResponse' } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: ACTIVITY_ARCHIVED or CONCURRENT_UPDATE
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '503':
+          description: DEPENDENCY_UNAVAILABLE (activity-service unreachable; nothing was saved)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    get:
+      tags: [Tracking]
+      summary: List the caller's entries
+      parameters:
+        - { name: activityId, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, description: 'YYYY-MM-DD, default: 29 days before `to`', schema: { type: string, format: date } }
+        - { name: to, in: query, description: 'YYYY-MM-DD, default: today (user time zone). Max range 366 days.', schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: Entries, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  from: { type: string, format: date }
+                  to: { type: string, format: date }
+                  entries: { type: array, items: { $ref: '#/components/schemas/Entry' } }
+                  count: { type: integer }
+        '400': { $ref: '#/components/responses/ValidationError' }
+
+  /tracking/entries/{id}:
+    delete:
+      tags: [Tracking]
+      summary: Undo an entry
+      description: Publishes `ActivityEntryCleared`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Removed }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /analytics/summary:
+    get:
+      tags: [Analytics]
+      summary: Streaks and consistency for all tracked habits
+      responses:
+        '200':
+          description: Summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  overall:
+                    type: object
+                    properties:
+                      trackedHabits: { type: integer, example: 3 }
+                      averageConsistency: { type: integer, nullable: true, example: 72 }
+                      bestCurrentStreak: { type: integer, example: 5 }
+                      totalCompleted: { type: integer, example: 41 }
+                  activities: { type: array, items: { $ref: '#/components/schemas/ActivityAnalytics' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /analytics/activities/{id}:
+    get:
+      tags: [Analytics]
+      summary: Analytics for one habit
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Analytics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  analytics: { $ref: '#/components/schemas/ActivityAnalytics' }
+        '404':
+          description: ANALYTICS_NOT_FOUND (habit not tracked yet)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+
+  /recommendations:
+    get:
+      tags: [Recommendations]
+      summary: All suggestions across the caller's habits, high priority first
+      responses:
+        '200':
+          description: Suggestions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recommendations:
+                    type: array
+                    items: { $ref: '#/components/schemas/RecommendationWithActivity' }
+                  count: { type: integer }
+              example:
+                count: 2
+                recommendations:
+                  - activityId: f28c3df0-4f3a-4afa-884d-5faaa88a0010
+                    activityName: Read book
+                    type: BEST_TIME
+                    priority: medium
+                    message: You plan "Read book" for 07:00 but usually finish it around 19:10. Moving it to 19:10 may fit your day better.
+                    suggestedTime: '19:10'
+                    updatedAt: '2026-11-29T04:00:02.000Z'
+                  - activityId: 20f566dc-49c9-46db-8ca2-f4c9fb4d83fe
+                    activityName: Drink water
+                    type: STREAK
+                    priority: low
+                    message: 5-day streak on "Drink water" — your best ever. Keep going!
+                    updatedAt: '2026-11-29T03:58:10.000Z'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /recommendations/activities/{id}:
+    get:
+      tags: [Recommendations]
+      summary: Suggestions for one habit
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Suggestions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  activityId: { type: string, format: uuid }
+                  activityName: { type: string }
+                  recommendations: { type: array, items: { $ref: '#/components/schemas/Recommendation' } }
+                  updatedAt: { type: string, format: date-time }
+        '404':
+          description: RECOMMENDATIONS_NOT_FOUND
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness (ALB target group health check)
+      security: []
+      responses:
+        '200':
+          description: Up
+          content:
+            application/json:
+              example: { status: ok, service: tracking-service, uptimeSeconds: 120 }
+
+  /health/ready:
+    get:
+      tags: [Health]
+      summary: Readiness (checks the service's database)
+      security: []
+      responses:
+        '200': { description: Ready }
+        '503': { description: Database unreachable }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT (RS256)
+
+  responses:
+    Unauthorized:
+      description: UNAUTHORIZED - missing, invalid or expired token
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    NotFound:
+      description: Not found, or owned by another user (ids are never confirmed to exist)
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    ValidationError:
+      description: VALIDATION_ERROR
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: VALIDATION_ERROR, message: Request is invalid, details: [ { field: daysOfWeek, message: 'WEEKLY activities need exactly one day, e.g. [0] for Sunday' } ] } }
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, example: ACTIVITY_NOT_FOUND }
+            message: { type: string }
+            details:
+              type: array
+              items:
+                type: object
+                properties:
+                  field: { type: string }
+                  message: { type: string }
+
+    Category:
+      type: string
+      enum: [HEALTH, FITNESS, LEARNING, PRODUCTIVITY, MINDFULNESS, SLEEP, OTHER]
+    Frequency:
+      type: string
+      enum: [DAILY, WEEKLY, CUSTOM]
+      description: DAILY = every day; WEEKLY = exactly one day in daysOfWeek; CUSTOM = one or more days
+    Time:
+      type: string
+      pattern: '^([01]\d|2[0-3]):[0-5]\d$'
+      example: '07:30'
+      description: 24-hour HH:mm in the user's time zone
+
+    SignupRequest:
+      type: object
+      required: [email, password, name]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, maxLength: 72, description: must contain a letter and a number }
+        name: { type: string, maxLength: 100 }
+        timezone: { type: string, example: Asia/Kolkata }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        name: { type: string }
+        timezone: { type: string }
+        createdAt: { type: string, format: date-time }
+    AuthResponse:
+      type: object
+      properties:
+        user: { $ref: '#/components/schemas/User' }
+        accessToken: { type: string }
+        tokenType: { type: string, example: Bearer }
+        expiresAt: { type: string, format: date-time }
+
+    Activity:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        category: { $ref: '#/components/schemas/Category' }
+        frequency: { $ref: '#/components/schemas/Frequency' }
+        daysOfWeek: { type: array, items: { type: integer, minimum: 0, maximum: 6 }, description: 0 = Sunday }
+        preferredTime: { allOf: [ { $ref: '#/components/schemas/Time' } ], nullable: true }
+        notes: { type: string, nullable: true }
+        archived: { type: boolean }
+        archivedAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CreateActivityRequest:
+      type: object
+      additionalProperties: false
+      required: [name, category, frequency]
+      properties:
+        name: { type: string, maxLength: 80 }
+        category: { $ref: '#/components/schemas/Category' }
+        frequency: { $ref: '#/components/schemas/Frequency' }
+        daysOfWeek: { type: array, items: { type: integer, minimum: 0, maximum: 6 }, default: [] }
+        preferredTime: { allOf: [ { $ref: '#/components/schemas/Time' } ], nullable: true }
+        notes: { type: string, maxLength: 500, nullable: true }
+    UpdateActivityRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, maxLength: 80 }
+        category: { $ref: '#/components/schemas/Category' }
+        frequency: { $ref: '#/components/schemas/Frequency' }
+        daysOfWeek: { type: array, items: { type: integer, minimum: 0, maximum: 6 } }
+        preferredTime: { allOf: [ { $ref: '#/components/schemas/Time' } ], nullable: true }
+        notes: { type: string, maxLength: 500, nullable: true }
+
+    UpsertEntryRequest:
+      type: object
+      additionalProperties: false
+      required: [activityId, date, status]
+      properties:
+        activityId: { type: string, format: uuid }
+        date: { type: string, format: date, description: local calendar date }
+        status: { type: string, enum: [DONE, MISSED] }
+        note: { type: string, maxLength: 280, nullable: true }
+        completedTime:
+          allOf: [ { $ref: '#/components/schemas/Time' } ]
+          description: Only with DONE. When it was done; defaults to now for today, unknown for past days.
+    Entry:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        activityId: { type: string, format: uuid }
+        date: { type: string, format: date }
+        status: { type: string, enum: [DONE, MISSED] }
+        note: { type: string, nullable: true }
+        completedAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    EntryResponse:
+      type: object
+      properties:
+        entry: { $ref: '#/components/schemas/Entry' }
+        changed: { type: boolean }
+
+    ActivityAnalytics:
+      type: object
+      properties:
+        activityId: { type: string, format: uuid }
+        activityName: { type: string }
+        category: { type: string }
+        frequency: { type: string }
+        currentStreak: { type: integer, description: consecutive scheduled days done (0 once a scheduled day is skipped) }
+        longestStreak: { type: integer }
+        consistencyRate: { type: integer, nullable: true, description: '% of scheduled days done in the window' }
+        windowDays: { type: integer, description: up to 30 }
+        scheduledDays: { type: integer }
+        completedDays: { type: integer }
+        missedDays: { type: integer }
+        totalCompleted: { type: integer }
+        totalMissed: { type: integer }
+        lastCompletedDate: { type: string, format: date, nullable: true }
+        mostMissedWeekday: { type: integer, nullable: true, description: 0 = Sunday }
+        bestTime: { allOf: [ { $ref: '#/components/schemas/Time' } ], nullable: true, description: median completion time (≥ 3 samples) }
+        updatedAt: { type: string, format: date-time }
+
+    Recommendation:
+      type: object
+      properties:
+        type: { type: string, enum: [ADJUST_FREQUENCY, MISSED_PATTERN, BEST_TIME, STREAK, LEVEL_UP] }
+        priority: { type: string, enum: [high, medium, low] }
+        message: { type: string }
+        suggestedTime:
+          allOf: [ { $ref: '#/components/schemas/Time' } ]
+          description: BEST_TIME only - accept it with PATCH /activities/{id} { preferredTime }
+    RecommendationWithActivity:
+      allOf:
+        - $ref: '#/components/schemas/Recommendation'
+        - type: object
+          properties:
+            activityId: { type: string, format: uuid }
+            activityName: { type: string }
+            updatedAt: { type: string, format: date-time }

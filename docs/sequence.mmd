@@ -1,0 +1,39 @@
+sequenceDiagram
+  autonumber
+  actor U as User (browser)
+  participant FE as Frontend (S3 via CloudFront)
+  participant AU as Auth Service
+  participant AC as Activity Service
+  participant TR as Tracking Service
+  participant EB as EventBridge
+  participant L as Lambda processor
+  participant DB as DynamoDB
+  participant AN as Analytics Service
+  participant RE as Recommendation Service
+
+  U->>FE: Sign up / log in
+  FE->>AU: POST /auth/signup
+  AU-->>FE: RS256 JWT (sub, tz)
+  U->>FE: Create "Read book" (daily, 07:00)
+  FE->>AC: POST /activities (Bearer JWT)
+  AC-->>FE: 201 activity
+  U->>FE: Mark Done / Missed (or log a past day at 19:00)
+  FE->>TR: PUT /tracking/entries
+  TR->>AC: GET /activities/{id} (user's JWT: ownership + schedule)
+  TR->>TR: one DB transaction: entry + outbox event
+  TR-->>FE: 201 entry
+  TR->>EB: outbox publisher: PutEvents ActivityCompleted
+  EB->>L: rule source = activityual.tracking
+  L->>DB: store day (idempotent, newest wins), recompute
+  L->>DB: ANALYTICS#35;id + RECOMMENDATION#35;id
+  U->>FE: Open Analytics
+  FE->>AN: GET /analytics/summary
+  AN->>DB: Query PK = USER#35;id
+  AN-->>FE: streaks, consistency, best time
+  U->>FE: Open Suggestions
+  FE->>RE: GET /recommendations
+  RE->>DB: Query PK = USER#35;id
+  RE-->>FE: BEST_TIME "usually ~19:10" (suggestedTime)
+  U->>FE: Accept
+  FE->>AC: PATCH /activities/{id} { preferredTime: "19:10" }
+  AC-->>FE: 200 updated habit

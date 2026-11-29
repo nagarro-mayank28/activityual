@@ -1,0 +1,42 @@
+flowchart LR
+  user([User browser])
+  subgraph AWS["AWS · ap-south-1"]
+    s3[("S3 static website<br/>SvelteKit + Lit")]
+    subgraph VPC["VPC 10.0.0.0/16"]
+      subgraph PUB["Public subnets (2 AZs)"]
+        alb["Application Load Balancer<br/>HTTPS · path routing"]
+      end
+      subgraph APP["Private app subnets"]
+        auth["ECS Fargate<br/>auth-service"]
+        act["ECS Fargate<br/>activity-service"]
+        trk["ECS Fargate<br/>tracking-service<br/>+ outbox publisher"]
+        ana["ECS Fargate<br/>analytics-service"]
+        rec["ECS Fargate<br/>recommendation-service"]
+      end
+      subgraph DATA["Private data subnets"]
+        rds[("RDS PostgreSQL<br/>schemas: auth · activity · tracking")]
+      end
+    end
+    eb{{"EventBridge bus<br/>activityual-events"}}
+    lambda["Lambda<br/>activity-event-processor"]
+    dlq[("SQS DLQ")]
+    ddb[("DynamoDB<br/>activityual-analytics")]
+    ecr[("ECR<br/>5 repositories")]
+    sm[("Secrets Manager<br/>DB URL · JWT keys")]
+    cw["CloudWatch<br/>logs · metrics · alarms"]
+  end
+
+  user -->|static files| s3
+  user -->|"/auth /activities /tracking<br/>/analytics /recommendations"| alb
+  alb --> auth & act & trk & ana & rec
+  auth & act & trk --> rds
+  trk -->|"check ownership (user's JWT)"| act
+  trk -->|"PutEvents<br/>ActivityCompleted / Missed / Cleared"| eb
+  eb -->|rule: source = activityual.tracking| lambda
+  eb -.->|failed after retries| dlq
+  lambda -->|streaks · consistency · recommendations| ddb
+  ana & rec -->|Query PK = USER#id| ddb
+  ecr -.->|images| APP
+  sm -.->|secrets at task start| APP
+  APP -.->|logs + EMF metrics| cw
+  lambda -.-> cw

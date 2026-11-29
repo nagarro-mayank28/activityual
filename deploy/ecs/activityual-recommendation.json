@@ -1,0 +1,62 @@
+{
+  "family": "activityual-recommendation",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "networkMode": "awsvpc",
+  "cpu": "256",
+  "memory": "512",
+  "runtimePlatform": {
+    "cpuArchitecture": "X86_64",
+    "operatingSystemFamily": "LINUX"
+  },
+  "executionRoleArn": "arn:aws:iam::723259098780:role/ecsTaskExecutionRole",
+  "taskRoleArn": "arn:aws:iam::723259098780:role/activityual-readmodel-task-role",
+  "containerDefinitions": [
+    {
+      "name": "recommendation-service",
+      "image": "723259098780.dkr.ecr.ap-south-1.amazonaws.com/activityual/recommendation-service:latest",
+      "essential": true,
+      "portMappings": [
+        {
+          "containerPort": 3005,
+          "protocol": "tcp",
+          "name": "recommendation-3005"
+        }
+      ],
+      "environment": [
+        {
+          "name": "NODE_ENV",
+          "value": "production"
+        },
+        {
+          "name": "CORS_ORIGINS",
+          "value": "http://activityual-frontend-723259098780.s3-website.ap-south-1.amazonaws.com"
+        },
+        {
+          "name": "AWS_REGION",
+          "value": "ap-south-1"
+        },
+        {
+          "name": "DYNAMODB_TABLE",
+          "value": "activityual-analytics"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "JWT_PUBLIC_KEY",
+          "valueFrom": "arn:aws:secretsmanager:ap-south-1:723259098780:secret:activityual/app-7MRttA:JWT_PUBLIC_KEY::"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/activityual-recommendation",
+          "awslogs-create-group": "true",
+          "awslogs-region": "ap-south-1",
+          "awslogs-stream-prefix": "ecs"
+        }
+      }
+    }
+  ]
+}

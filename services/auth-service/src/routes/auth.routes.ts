@@ -78,6 +78,7 @@ export async function authRoutes(app: FastifyInstance, deps: AuthRoutesDeps): Pr
         userId: claims.sub,
         email: claims.email,
         name: claims.name,
+        timezone: claims.tz ?? null,
         expiresAt: new Date(claims.exp * 1000).toISOString(),
       },
     };

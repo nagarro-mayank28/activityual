@@ -149,6 +149,7 @@ describe('token validation', () => {
     });
     expect(res.statusCode).toBe(200);
     expect(res.json().claims.userId).toBe(user.id);
+    expect(res.json().claims.timezone).toBe('Asia/Kolkata');
   });
 
   it('rejects a tampered token', async () => {

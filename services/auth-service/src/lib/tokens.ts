@@ -18,6 +18,7 @@ export interface AccessTokenClaims {
   sub: string; // user id
   email: string;
   name: string;
+  tz?: string; // IANA time zone, e.g. "Asia/Kolkata" - lets other services work in the user's local day
   exp: number;
   iat: number;
 }
@@ -59,8 +60,8 @@ export class TokenService {
     return new TokenService(privateKey, publicKey, options);
   }
 
-  async issue(user: { id: string; email: string; name: string }): Promise<IssuedToken> {
-    const accessToken = await new SignJWT({ email: user.email, name: user.name })
+  async issue(user: { id: string; email: string; name: string; timezone: string }): Promise<IssuedToken> {
+    const accessToken = await new SignJWT({ email: user.email, name: user.name, tz: user.timezone })
       .setProtectedHeader({ alg: ALGORITHM, kid: this.options.keyId, typ: 'JWT' })
       .setSubject(user.id)
       .setIssuer(this.options.issuer)
@@ -99,6 +100,7 @@ export class TokenService {
         sub: payload.sub,
         email: payload.email,
         name: payload.name,
+        tz: typeof payload.tz === 'string' ? payload.tz : undefined,
         exp: payload.exp,
         iat: payload.iat,
       };

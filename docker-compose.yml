@@ -1,49 +1,116 @@
-# Local development environment.
-#   docker compose up -d postgres         -> only the database (run services with `npm run dev`)
-#   docker compose up --build             -> everything in containers
+# Activityual - full local stack
+#
+#   node scripts/setup-local.mjs      # once: creates .env with the JWT key pair
+#   docker compose up --build         # app: http://localhost:5173
+#
+# AWS service           -> local stand-in
+#   RDS PostgreSQL      -> postgres
+#   DynamoDB            -> dynamodb (DynamoDB Local)
+#   EventBridge+Lambda  -> event-processor (same handler code behind POST /events)
+#   ECS services        -> the five service containers (same images as on ECS)
+#   S3 static site      -> frontend (nginx)
+
+x-node-service: &node-service
+  restart: unless-stopped
+  environment: &common-env
+    NODE_ENV: production
+    LOG_LEVEL: info
+    JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Run "node scripts/setup-local.mjs" first}
+    CORS_ORIGINS: http://localhost:5173
+
+x-dynamo-env: &dynamo-env
+  DYNAMODB_TABLE: activityual-analytics
+  DYNAMODB_ENDPOINT: http://dynamodb:8000
+  AWS_REGION: ap-south-1
+  AWS_ACCESS_KEY_ID: local
+  AWS_SECRET_ACCESS_KEY: local
+
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: activityual-postgres
     environment:
       POSTGRES_USER: activityual
       POSTGRES_PASSWORD: activityual
       POSTGRES_DB: activityual
-    ports:
-      - "5432:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql/data
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U activityual -d activityual"]
       interval: 5s
       timeout: 3s
-      retries: 10
+      retries: 20
+
+  dynamodb:
+    image: amazon/dynamodb-local:latest
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-inMemory"]
+    ports: ["8000:8000"]
+
+  event-processor:
+    build: ./lambdas/activity-event-processor
+    restart: unless-stopped
+    environment:
+      <<: *dynamo-env
+      TABLE_NAME: activityual-analytics
+      PORT: "4000"
+    ports: ["4000:4000"]
+    depends_on: [dynamodb]
 
   auth-service:
+    <<: *node-service
     build: ./services/auth-service
-    container_name: activityual-auth
-    env_file: ./services/auth-service/.env
     environment:
-      NODE_ENV: production
+      <<: *common-env
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?Run "node scripts/setup-local.mjs" first}
       DATABASE_URL: postgresql://activityual:activityual@postgres:5432/activityual?schema=auth
-    ports:
-      - "3001:3001"
+    ports: ["3001:3001"]
     depends_on:
-      postgres:
-        condition: service_healthy
+      postgres: { condition: service_healthy }
 
   activity-service:
+    <<: *node-service
     build: ./services/activity-service
-    container_name: activityual-activity
-    env_file: ./services/activity-service/.env
     environment:
-      NODE_ENV: production
+      <<: *common-env
       DATABASE_URL: postgresql://activityual:activityual@postgres:5432/activityual?schema=activity
-    ports:
-      - "3002:3002"
+    ports: ["3002:3002"]
     depends_on:
-      postgres:
-        condition: service_healthy
+      postgres: { condition: service_healthy }
+
+  tracking-service:
+    <<: *node-service
+    build: ./services/tracking-service
+    environment:
+      <<: *common-env
+      DATABASE_URL: postgresql://activityual:activityual@postgres:5432/activityual?schema=tracking
+      ACTIVITY_SERVICE_URL: http://activity-service:3002
+      EVENT_BUS_MODE: http
+      EVENT_BUS_URL: http://event-processor:4000/events
+    ports: ["3003:3003"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      activity-service: { condition: service_started }
+      event-processor: { condition: service_started }
+
+  analytics-service:
+    <<: *node-service
+    build: ./services/analytics-service
+    environment:
+      <<: [*common-env, *dynamo-env]
+    ports: ["3004:3004"]
+    depends_on: [dynamodb]
+
+  recommendation-service:
+    <<: *node-service
+    build: ./services/recommendation-service
+    environment:
+      <<: [*common-env, *dynamo-env]
+    ports: ["3005:3005"]
+    depends_on: [dynamodb]
+
+  frontend:
+    build: ./frontend
+    ports: ["5173:80"]
+    depends_on: [auth-service, activity-service, tracking-service, analytics-service, recommendation-service]
 
 volumes:
   pgdata:

@@ -9,8 +9,10 @@ coverage/
 .env
 .env.*
 !.env.example
+!frontend/.env.aws
 *.pem
 
 .DS_Store
 .vscode/
 .idea/
+
